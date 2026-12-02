@@ -155,6 +155,7 @@ def back_image_field(back_hm, h, w, p):
 def compute(res, p, back_hm=None):
     """BackResult for a pipeline Result (front field hf, outline sdf, plate size)."""
     hf, sdf = res.hf, res.sdf
+    fh = getattr(res, "front_holes", None)        # interior holes of the precise cutout (> 0 outside them)
     h, w = hf.shape
     size = res.size
     sw, sh = size
@@ -179,19 +180,22 @@ def compute(res, p, back_hm=None):
         if not (out > 0).any():
             out = sdf
         info["stand_y"] = ycut
+    # solid = outline minus the interior holes: walls, pads and fades follow the hole edges too
+    solid = out if fh is None else np.minimum(out, fh).astype(np.float32)
+    front_solid = sdf if fh is None else np.minimum(sdf, fh)
     raise_ = np.zeros((h, w), np.float32)          # pockets (back surface moves up into the solid)
     prot = np.zeros((h, w), np.float32)            # protrusions (back surface moves down)
-    edge = _sstep(0.0, 2.0 * e, out)
+    edge = _sstep(0.0, 2.0 * e, solid)
     # ---- two-faced modes
     if p.bk_mode == "mirror" or (p.bk_mode == "coin2" and back_hm is None):
-        g = hf[:, ::-1] * _sstep(0.0, 2.0 * e, sdf[:, ::-1])
+        g = hf[:, ::-1] * _sstep(0.0, 2.0 * e, front_solid[:, ::-1])
         prot += np.float32(p.bk_depth) * g * edge
     elif p.bk_mode == "coin2":
         g = back_image_field(back_hm, h, w, p)
         prot += np.float32(p.bk_depth) * g * edge
     # ---- hollow shell / ribs
     if p.bk_mode in ("hollow", "ribs"):
-        inner = out - max(0.2, p.bk_wall) * u
+        inner = solid - max(0.2, p.bk_wall) * u     # a wall around the outline and around every hole
         pm = _sstep(0.0, e, inner)
         sigma = max(1.0, 1.5 * u / cell)            # roof follows the front, smoothed (~1.5 mm)
         roof = ndi.gaussian_filter(zf, sigma, mode="nearest") - max(0.2, p.bk_top) * u
@@ -242,12 +246,12 @@ def compute(res, p, back_hm=None):
     # ---- chamfer of the back edge (45 degrees)
     if p.bk_chamfer > 1e-4:
         c = p.bk_chamfer * u
-        raise_ = raise_ + np.clip(c - np.maximum(out, 0.0), 0.0, c).astype(np.float32)
+        raise_ = raise_ + np.clip(c - np.maximum(solid, 0.0), 0.0, c).astype(np.float32)
     zb = (-thick + raise_ - prot).astype(np.float32)
     gap = MIN_GAP_MM * u
     lim = zf - gap
     clamped = zb > lim
-    ins = out > 0
+    ins = solid > 0
     info["clamped"] = float(np.count_nonzero(clamped & ins)) / max(1, np.count_nonzero(ins))
     zb = np.minimum(zb, lim).astype(np.float32)
     holes = None
@@ -256,9 +260,43 @@ def compute(res, p, back_hm=None):
         holes = (np.hypot(XB - p.bk_hole_x, Y - p.bk_hole_y) - r).astype(np.float32)
         if not (holes > 0).any():
             holes = None
+    if fh is not None:
+        info["in_hole"] = fittings_in_holes(p, fh, X, Y, u)
     info["zmin"] = float(zb[ins].min()) if ins.any() else -thick
     info["pocket_max_mm"] = float((zb[ins] + thick).max() / u) if ins.any() else 0.0
     return BackResult(zb, out.astype(np.float32, copy=False), holes, info)
+
+
+def _field_at(field, X, Y, x, y):
+    """Bilinear value of a plate field at plate coordinates (x, y)."""
+    from nimcale.core.mesh import sample_nodes
+    h, w = field.shape
+    sw = float(X[0, -1] - X[0, 0]); sh = float(Y[-1, 0] - Y[0, 0])
+    u = (x - float(X[0, 0])) / max(1e-9, sw)
+    v = (y - float(Y[0, 0])) / max(1e-9, sh)
+    if not (0.0 <= u <= 1.0 and 0.0 <= v <= 1.0):
+        return -1.0
+    return float(sample_nodes(field, np.array([u]), np.array([v]))[0])
+
+
+def fittings_in_holes(p, fh, X, Y, u, everything=False):
+    """Names of the back fittings that overlap an interior hole of the cutout (fh > 0 outside the holes).
+    everything: check every fitting position, also the ones that are switched off."""
+    out = []
+    items = []
+    if p.bk_hole or everything:
+        items.append(("hole", p.bk_hole_x, p.bk_hole_y, max(0.5, p.bk_hole_d) * 0.5 * u))
+    if p.bk_magnet or everything:
+        items.append(("magnet", p.bk_mag_x, p.bk_mag_y, max(0.5, p.bk_mag_d) * 0.5 * u))
+    if p.bk_hang or everything:
+        items.append(("hang", p.bk_hang_x, p.bk_hang_y, max(0.5, p.bk_hang_d) * 0.5 * u))
+    if p.bk_text.strip() or everything:
+        items.append(("text", p.bk_text_x, p.bk_text_y, 0.0))
+    for name, bx, by, r in items:
+        # positions are given as seen from the back: plate x = -bx
+        if _field_at(fh, X, Y, -bx, by) < r:
+            out.append(name)
+    return out
 
 
 def back_bake(p, front_bake, back_tex=None):
@@ -287,6 +325,7 @@ def back_texture_atlas(front_img, back_img):
 def default_positions(p, res):
     """Sensible positions (as seen from the back) for the hole / magnet / hanger / text inside the outline."""
     sdf = res.sdf
+    fh = getattr(res, "front_holes", None)
     h, w = sdf.shape
     X, Y = shapes.plate_coords(h, w, res.size)
     ins = sdf > 0
@@ -303,3 +342,22 @@ def default_positions(p, res):
     p.bk_hang_x = cx
     p.bk_hang_y = top - (p.bk_hang_d * 0.5 + p.bk_hang_len + 4.0) * u
     p.bk_text_x, p.bk_text_y = cx, cy - 0.45 * (top - cy)
+    if fh is not None:
+        # the centre of a ring is a hole: move what landed in a hole to the thickest material spot,
+        # and the keychain hole to the thickest spot near the top
+        solid = np.minimum(sdf, fh)
+        Xa, Ya = np.asarray(X), np.asarray(Y)
+
+        def best(mask_rows=None):
+            f = solid if mask_rows is None else np.where(mask_rows, solid, -np.inf)
+            k = int(np.argmax(f))
+            return float(-Xa.flat[k]), float(Ya.flat[k])
+        for name in fittings_in_holes(p, fh, Xa, Ya, u, everything=True):
+            if name == "hole":
+                p.bk_hole_x, p.bk_hole_y = best(Ya > cy)
+            elif name == "magnet":
+                p.bk_mag_x, p.bk_mag_y = best()
+            elif name == "hang":
+                p.bk_hang_x, p.bk_hang_y = best(Ya > cy)
+            elif name == "text":
+                p.bk_text_x, p.bk_text_y = best(Ya < cy)

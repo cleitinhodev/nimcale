@@ -21,6 +21,7 @@ from nimcale.i18n import tr
 from nimcale import i18n
 from nimcale.tools.history import History, Snapshot
 from nimcale.tools.sculpt import Sculptor
+from nimcale.tools.masktool import MaskTool
 
 DEFAULT_TEX = paths.asset("defaults", "nimcale_textura.png")
 DEFAULT_HM = paths.asset("defaults", "nimcale_relevo.webp")
@@ -63,6 +64,7 @@ class NimcaleApp:
         self._surface_uploaded = None
         self.pipeline = Pipeline()
         self.sculptor = Sculptor()
+        self.masker = MaskTool()          # precise cutout: mask editor layer + tool settings
         self.history = History()
         self.result = None
         self.renderer = None
@@ -73,7 +75,7 @@ class NimcaleApp:
         # ui state
         self.tool = "orbit"
         self.show = dict(props=True, inspector=True, export=False, settings=False, about=False, drop=False,
-                         progress=False, welcome=False)
+                         progress=False, welcome=False, mask=False)
         self.about_tab = 0
         self.drop_queue = []
         self.drop_pending = None
@@ -212,6 +214,7 @@ class NimcaleApp:
             self.commit_now()
         self.hm = h
         self.sculptor.reset()
+        self.masker.reset()
         self.params.reset_align()
         self.cfg.last_dir = os.path.dirname(os.path.abspath(path))
         if not getattr(self, "shape_user_set", False):
@@ -448,15 +451,170 @@ class NimcaleApp:
             self.drop_pending = imgs[0]
             self.show["drop"] = True
 
+    # ======================================================================== precise cutout (mask editor)
+    def toggle_mask_editor(self, on=None):
+        on = (not self.show["mask"]) if on is None else bool(on)
+        self.show["mask"] = on
+        if on and self.tool == "sculpt":
+            self.toggle_sculpt(False)
+        return on
+
+    def front_result(self):
+        """Pipeline result of the front (before the back side): outline + interior holes."""
+        return self.pipeline.cache.get("res") or self.result
+
+    def mask_orient(self):
+        from nimcale.core.orient import Orient
+        h, w = self.hm.work.shape
+        return Orient(self.params, w, h)
+
+    def mask_brush_px(self):
+        """Brush radius in working (source) pixels."""
+        return max(0.5, self.masker.radius * max(self.mask_orient().crop_px))
+
+    def mask_final(self):
+        """Current final cutout in source space (bool at working resolution, True = material)."""
+        from nimcale.core import maskedit
+        self.refresh(force=True)
+        res = self.front_result()
+        F = res.sdf if getattr(res, "front_holes", None) is None else np.minimum(res.sdf, res.front_holes)
+        h, w = self.hm.work.shape
+        return maskedit.plate_field_to_source(F, res.orient, h, w) > 0
+
+    def mask_source_image(self, kind=None):
+        """Image the magic wand compares (source space, working resolution): texture colours or relief."""
+        from nimcale.core import cutout
+        from nimcale.core.pipeline import adjust_levels
+        kind = kind or self.masker.wand_src
+        h, w = self.hm.work.shape
+        p = self.params
+        if kind == "texture" and self.tex is not None:
+            key = ("tex", id(self.tex), p.fit, p.sx, p.sy, p.ox, p.oy, p.rot, w, h)
+        else:
+            key = ("hm", id(self.hm), p.level_lo, p.level_hi, p.gamma, p.brightness, p.contrast, w, h)
+        c = getattr(self, "_wand_img", None)
+        if c is not None and c[0] == key:
+            return c[1]
+        if key[0] == "tex":
+            img, _ = cutout.texture_in_source(self.tex, p, w, h, w, h)
+        else:
+            img = adjust_levels(self.hm.work, p)
+        self._wand_img = (key, img)
+        return img
+
+    def _mask_set(self, layer, msg=None):
+        self.commit_now("mask")
+        self.masker.set_layer(layer)
+        self.dirty = True
+        if msg:
+            self.say(msg, "ok")
+        return True
+
+    def mask_layer_or_new(self):
+        from nimcale.core import maskedit
+        shape = self.hm.work.shape
+        if self.masker.layer is None:
+            return np.zeros(shape, np.uint8)
+        return maskedit.fit_layer(self.masker.layer, shape)
+
+    def mask_wand(self, x, y, action=None, tol=None, contiguous=None, kind=None):
+        """Magic wand at source pixel (x, y): keep / remove / restore the similar area."""
+        from nimcale.core import maskedit
+        mt = self.masker
+        img = self.mask_source_image(kind)
+        region = maskedit.wand_region(img, float(x), float(y), mt.tolerance if tol is None else float(tol),
+                                      mt.contiguous if contiguous is None else bool(contiguous))
+        n = int(region.sum())
+        if n == 0:
+            self.say(tr("msg.mask_wand_none"), "warn")
+            return 0
+        act = action or mt.action
+        self._mask_set(maskedit.apply_region(self.mask_layer_or_new(), region, act),
+                       tr("msg.mask_wand", n="{:,}".format(n).replace(",", "."), act=tr("mk.act_" + act)))
+        return n
+
+    def mask_wand_uv(self, u, v, action=None, tol=None, contiguous=None, kind=None):
+        """Magic wand at plate uv (0..1, v up) - used by scripts / tests."""
+        h, w = self.hm.work.shape
+        su, sv = self.mask_orient().plate_to_src(float(u), float(v))
+        return self.mask_wand(su * w - 0.5, (1.0 - sv) * h - 0.5, action, tol, contiguous, kind)
+
+    def mask_paint_uv(self, points, radius=None, action=None):
+        """Paint a brush stroke through plate uv points [(u, v), ...] (scripts / tests)."""
+        mt = self.masker
+        if radius is not None:
+            mt.radius = float(radius)
+        h, w = self.hm.work.shape
+        o = self.mask_orient()
+        self.commit_now("mask")
+        mt.begin((h, w))
+        for (u, v) in points:
+            su, sv = o.plate_to_src(float(u), float(v))
+            mt.stroke_to(su * w - 0.5, (1.0 - sv) * h - 0.5, self.mask_brush_px(), action)
+        mt.end()
+        self.after_stroke("mask")
+        return True
+
+    def mask_paint_line(self, u0, v0, u1, v1, radius=None, action=None, steps=24):
+        """Straight brush stroke between two plate uv points (scripts / screenshots)."""
+        pts = [(u0 + (u1 - u0) * k / float(steps), v0 + (v1 - v0) * k / float(steps)) for k in range(steps + 1)]
+        return self.mask_paint_uv(pts, radius, action)
+
+    def mask_tool(self, tool="brush", action=None):
+        """Select the mask editor tool (and action) - scripts / screenshots."""
+        self.masker.tool = tool
+        if action:
+            self.masker.action = action
+        return True
+
+    def mask_op(self, name, amount=None):
+        """Whole-mask operations: fill_holes, invert, grow, shrink, smooth, despeckle, clear."""
+        from scipy import ndimage as ndi
+        from nimcale.core import maskedit
+        if name == "clear":
+            if not self.masker.has_edits():
+                return False
+            return self._mask_set(None, tr("msg.mask_cleared"))
+        cur = self.mask_final()
+        px = max(1, int(round(self.masker.op_px if amount is None else float(amount))))
+        if name == "fill_holes":
+            hole = maskedit.enclosed_holes(cur)
+            if not hole.any():
+                self.say(tr("msg.mask_no_holes"))
+                return False
+            new = cur | hole
+        elif name == "invert":
+            new = ~cur
+        elif name == "grow":
+            new = ndi.binary_dilation(cur, iterations=px)
+        elif name == "shrink":
+            new = ndi.binary_erosion(cur, iterations=px, border_value=0)
+        elif name == "smooth":
+            new = ndi.gaussian_filter(cur.astype(np.float32), px) > 0.5
+        elif name == "despeckle":
+            new = maskedit.remove_specks(cur, max(4.0, self.params.hole_min / 100.0 * cur.size))
+        else:
+            raise ValueError(name)
+        if not new.any():
+            self.say(tr("msg.mask_empty"), "warn")
+            return False
+        if np.array_equal(new, cur):
+            self.say(tr("msg.mask_unchanged"))
+            return False
+        return self._mask_set(maskedit.bake(self.mask_layer_or_new(), cur, new), tr("msg.mask_op", op=tr("mk." + name)))
+
     # ======================================================================== undo / redo
     def snapshot(self, label=""):
         return Snapshot(self.params, self.sculptor.layer, self.tex, self.hm, label, self.surface,
-                        (self.back_tex, self.back_hm))
+                        (self.back_tex, self.back_hm), self.masker.layer)
 
     def restore(self, s):
         self.params = s.params.copy()
         self.sculptor.layer = s.sculpt
         self.sculptor.rev += 1
+        if s.mask is not self.masker.layer:
+            self.masker.layer = s.mask
+            self.masker.rev += 1
         self.tex = s.tex
         self.hm = s.hm
         self.back_tex, self.back_hm = s.back if s.back is not None else (None, None)
@@ -492,8 +650,8 @@ class NimcaleApp:
             self.history.push(self._committed)
             self._committed = cur
 
-    def after_stroke(self):
-        cur = self.snapshot("sculpt")
+    def after_stroke(self, label="sculpt"):
+        cur = self.snapshot(label)
         self.history.push(self._committed)
         self._committed = cur
         self.dirty = True
@@ -526,7 +684,8 @@ class NimcaleApp:
         if interacting and not force and now - self.last_refresh < 0.06:
             return
         res = self.pipeline.compute(self.hm, self.params, self.sculptor.layer, self.sculptor.rev, tex=self.tex,
-                                    back=self.surface is None, back_hm=self.back_hm)
+                                    back=self.surface is None, back_hm=self.back_hm,
+                                    mask=self.masker.layer, mask_rev=self.masker.rev)
         self.result = res
         sr = self.update_surface(interacting)
         if self.renderer is None:
@@ -609,6 +768,8 @@ class NimcaleApp:
             return
         sw, sh = res.size
         inside = res.sdf > 0
+        if res.zb is None and res.holes is not None:
+            inside = inside & (res.holes > 0)
         if not inside.any():
             inside = np.ones_like(inside)
         rows = np.flatnonzero(inside.any(1))
@@ -711,6 +872,10 @@ class NimcaleApp:
                     b = io.BytesIO()
                     np.save(b, self.sculptor.layer.astype(np.float32))
                     z.writestr("sculpt.npy", b.getvalue())
+                if self.masker.has_edits():
+                    b = io.BytesIO()
+                    Image.fromarray(self.masker.layer.astype(np.uint8), "L").save(b, "PNG")
+                    z.writestr("cutout_mask.png", b.getvalue())
                 if self.back_tex is not None:
                     b = io.BytesIO()
                     self.back_tex.img.save(b, "PNG")
@@ -741,6 +906,11 @@ class NimcaleApp:
                     if "heightmap_alpha.npy" in z.namelist() else None
                 back_tex = back_hm = None
                 names = z.namelist()
+                cut_mask = None
+                if "cutout_mask.png" in names:        # precise cutout (1.3+); older projects have none
+                    mi = Image.open(io.BytesIO(z.read("cutout_mask.png")))
+                    mi.load()
+                    cut_mask = np.clip(np.asarray(mi.convert("L"), dtype=np.uint8), 0, 2)
                 bn = meta.get("back_names", ["", ""])
                 if "back_texture.png" in names:
                     bi = Image.open(io.BytesIO(z.read("back_texture.png")))
@@ -768,6 +938,7 @@ class NimcaleApp:
             self.view.update(meta.get("view", {}))
             self.sculptor.layer = sculpt.astype(np.float32) if sculpt is not None else None
             self.sculptor.rev += 1
+            self.masker.set_layer(cut_mask)
             self.surface = surf
             self.surface_builder = None
             self.back_tex, self.back_hm = back_tex, back_hm
@@ -809,6 +980,7 @@ class NimcaleApp:
         self.refit_shape(quiet=True)
         self.view = ViewParams()
         self.sculptor.reset()
+        self.masker.reset()
         self.say(tr("msg.reset_all"))
 
     def export_data(self):
@@ -816,4 +988,5 @@ class NimcaleApp:
                     sculpt=self.sculptor.layer.copy() if self.sculptor.layer is not None else None,
                     preview_result=self.result, outcol=border_color(self.tex.img), mix=self.view.mix,
                     surface=self.surface, surface_result=self.surface_result,
-                    back_tex=self.back_tex, back_hm=self.back_hm)
+                    back_tex=self.back_tex, back_hm=self.back_hm,
+                    mask=self.masker.layer.copy() if self.masker.has_edits() else None)

@@ -346,6 +346,28 @@ def selftest():
     except Exception as e:  # noqa: BLE001
         print("selftest back FAILED: %r" % (e,))
         ok = False
+    # precise cutout (mask editor): brush-removed holes through the coin, with flat and ribbed backs
+    try:
+        import numpy as np
+        from nimcale.core import maskedit
+        t1 = time.time()
+        layer = np.zeros(hm.work.shape, np.uint8)
+        lh, lw = layer.shape
+        maskedit.stamp(layer, lw / 2, lh / 2, lw * 0.08, maskedit.REMOVE)
+        maskedit.stamp_segment(layer, (lw * 0.35, lh * 0.8), (lw * 0.65, lh * 0.8), lw * 0.02, maskedit.REMOVE)
+        parts = []
+        for kw in (dict(), dict(bk_mode="ribs", bk_ribs="honeycomb", thickness=0.08, bk_hole=True)):
+            q = p.copy()
+            q.update(kw)
+            rm = Pipeline().compute(hm, q, mask=layer, mask_rev=1)
+            mm = meshmod.build_solid(rm.hf, rm.sdf, rm.size, q.depth, q.thickness, res=250, zb=rm.zb, holes=rm.holes)
+            cm = meshmod.check_closed(mm.F)["watertight"]
+            parts.append("%s:holes=%d:%s" % (kw.get("bk_mode", "flat"), rm.n_holes, cm))
+            ok = ok and cm and rm.n_holes == 2
+        print("selftest mask: %s, %.1fs" % (" ".join(parts), time.time() - t1))
+    except Exception as e:  # noqa: BLE001
+        print("selftest mask FAILED: %r" % (e,))
+        ok = False
     # surface layer (test build): bundled samples + every import format through the frozen trimesh/collada
     try:
         import trimesh

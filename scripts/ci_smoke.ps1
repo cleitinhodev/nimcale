@@ -77,10 +77,17 @@ $r = Invoke-Nimcale "back side + screenshot" @("--frames", "40", "--size", "1440
 Assert-CleanRun $r "back side screenshot" @("OpenGL:", "call flip_view -> True", "shot:")
 if (-not (Test-Path $bshot)) { $failed += "no back-side screenshot" }
 
+# 4c) precise cutout: mask editor open, a brush stroke removes a hole through the coin
+$mshot = Join-Path $env:GITHUB_WORKSPACE "ci_shot_mask.png"
+$r = Invoke-Nimcale "mask editor + screenshot" @("--frames", "40", "--size", "1440x900", "--open", "mask",
+    "--do", "call:mask_paint_line|0.45|0.5|0.55|0.5|0.03|remove", "--shot", $mshot) (Join-Path $Work "cfg_mask")
+Assert-CleanRun $r "mask editor screenshot" @("OpenGL:", "call mask_paint_line -> True", "shot:")
+if (-not (Test-Path $mshot)) { $failed += "no mask-editor screenshot" }
+
 # 5) non-GUI self test (mesh + STL)
 $r = Invoke-Nimcale "selftest" @("--selftest") (Join-Path $Work "cfg_self")
-Assert-CleanRun $r "selftest" @("'watertight': True", "selftest back: mode=mirror:True", "chamfer=0.5:True", "selftest surface: obj:", "dae:", "watertight=True")
-if ($r.Log.Contains(":False")) { $failed += "selftest back: a back mode is not watertight" }
+Assert-CleanRun $r "selftest" @("'watertight': True", "selftest back: mode=mirror:True", "chamfer=0.5:True", "selftest mask: flat:holes=2:True", "selftest surface: obj:", "dae:", "watertight=True")
+if ($r.Log.Contains(":False")) { $failed += "selftest back/mask: a mode is not watertight" }
 
 if ($failed.Count) { Write-Host "`nSMOKE TEST FAILURES:"; $failed | ForEach-Object { Write-Host " - $_" }; exit 1 }
 Write-Host "`nAll smoke tests passed."

@@ -131,8 +131,9 @@ def raw_mask(g, p, hm_alpha=None, tex=None, src_wh=None):
     return (d > thr) & valid, info
 
 
-def clean_mask(m, p, px_scale):
-    """Smoothing, closing, holes, islands, largest object, grow / shrink (pixel sizes in original px)."""
+def clean_mask(m, p, px_scale, fill=None):
+    """Smoothing, closing, holes, islands, largest object, grow / shrink (pixel sizes in original px).
+    fill: override p.fill_holes (None = use the parameter)."""
     if not m.any():
         return m
     px = max(1e-6, float(px_scale))
@@ -143,7 +144,7 @@ def clean_mask(m, p, px_scale):
     r = max(1, int(round(2 * max(1.0, px))))
     st = ndi.generate_binary_structure(2, 1)
     m = ndi.binary_closing(np.pad(m, r + 1), structure=st, iterations=r)[r + 1:-r - 1, r + 1:-r - 1]
-    if p.fill_holes:
+    if (p.fill_holes if fill is None else fill):
         m = ndi.binary_fill_holes(m)
     lab, n = ndi.label(m)
     if n > 1:
@@ -165,11 +166,19 @@ def clean_mask(m, p, px_scale):
     return m
 
 
-def object_mask(g, p, px_scale, hm_alpha=None, tex=None, src_wh=None):
-    """Cleaned object mask (source-image space) + info."""
-    m, info = raw_mask(g, p, hm_alpha, tex, src_wh)
-    m = clean_mask(m, p, px_scale)
+def object_mask(g, p, px_scale, hm_alpha=None, tex=None, src_wh=None, want_holes=False):
+    """Cleaned object mask (source-image space) + info.
+
+    want_holes: also return the interior holes (enclosed background bigger than p.hole_min % of the image)
+    as a third value - used by the automatic holes of the precise cutout."""
+    raw, info = raw_mask(g, p, hm_alpha, tex, src_wh)
+    m = clean_mask(raw, p, px_scale)
     info["coverage"] = float(m.mean()) if m.size else 0.0
     if not m.any():
         info["empty"] = True
-    return m, info
+    if not want_holes:
+        return m, info
+    from nimcale.core.maskedit import enclosed_holes
+    m2 = m if not p.fill_holes else clean_mask(raw, p, px_scale, fill=False)
+    holes = enclosed_holes(m2, max(4.0, p.hole_min / 100.0 * m2.size)) if m2.any() else np.zeros_like(m2)
+    return m, holes, info

@@ -15,7 +15,7 @@ sys.path.insert(0, ROOT)
 PREFIXES = ("about", "act", "bg", "brush", "dlg", "drop", "err", "exp", "file", "fit", "fmt", "guide", "hd",
             "interp", "m", "mat", "menu", "mode", "msg", "p", "preset", "sc", "sculpt", "sec", "set", "shape",
             "stage", "status", "tab", "tip", "vp", "win", "srf", "beta", "proj", "axis", "sample", "cut", "fit",
-            "bk", "bkm", "bkp", "bkr")
+            "bk", "bkm", "bkp", "bkr", "mk")
 
 
 def used_keys():
@@ -62,6 +62,13 @@ def used_keys():
     keys.update("bkr." + r for r in RIB_PATTERNS)
     for k in BACK_PRESETS:
         keys.update({"bkp." + k, "bkp.%s.tip" % k})
+    from nimcale.core.maskedit import ACTIONS, WAND_SOURCES
+    keys.update("mk.act_" + a for a in ACTIONS)
+    keys.update("mk.src_" + s for s in WAND_SOURCES)
+    for op in ("fill_holes", "invert", "grow", "shrink", "smooth", "despeckle", "clear"):
+        keys.update({"mk." + op, "mk.tip_" + op})
+    for t in ("brush_keep", "brush_remove", "brush_restore", "wand"):
+        keys.add("mk.tip_" + t)
     keys.discard("preset.")
     return sorted(k for k in keys if not k.endswith("."))
 

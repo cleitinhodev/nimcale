@@ -63,6 +63,9 @@ class ModelParams:
     fill_holes: bool = True
     min_island: float = 0.05      # remove separate pieces smaller than this % of the image
     keep_largest: bool = False
+    # --- precise cutout (mask editor): interior holes
+    cut_holes: bool = False       # automatic interior holes: enclosed background becomes a through hole
+    hole_min: float = 0.05        # ignore holes / mask specks smaller than this % of the image
     # --- coin edge
     rim_width: float = 0.0
     rim_height: float = 0.0

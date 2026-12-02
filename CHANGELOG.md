@@ -3,6 +3,32 @@
 All notable changes to Nimcale are documented here. Format based on [Keep a Changelog](https://keepachangelog.com/),
 versions follow [Semantic Versioning](https://semver.org/).
 
+## [1.3.0-beta.1] - 2026-12-02 (test pre-release, branch dev/cutout-mask)
+
+Test build. Everything from 1.2.0-beta.1 is kept; with no mask edits the model is identical to before.
+
+### Added
+- **Interior holes in the cutout**: *Detect interior holes automatically* (Shape tab › *Precise cutout*) with a
+  minimum hole size; holes go through the piece and the solid stays watertight (preview, every export, HD).
+- **Cutout mask editor** (M, Tools menu, scissors button, Shape tab): keep brush, remove eraser and restore brush
+  with adjustable size (Ctrl+wheel, [ ]); colour **magic wand** on the texture or the relief with tolerance,
+  contiguous / global and keep / remove / restore actions (Shift / Alt); red / green overlay with toggle (O) and
+  opacity; zoom at the cursor and pan (right / middle mouse or Space); live brush preview.
+- Mask operations: fill holes, invert, grow, shrink, smooth, remove specks, clear; every edit is undoable
+  (shared Ctrl+Z / Ctrl+Y history).
+- The mask is saved in `.nimcale` projects (`cutout_mask.png`); old projects open without one.
+- Back tab: hole walls in hollow / ribbed backs, mirrored back and chamfer follow the holes; a warning when a
+  keychain hole, magnet, hanger or text lands in a hole, and *Place automatically* moves fittings out of holes.
+- The Surface tab and the 3D pick / outline preview respect the holes.
+- Translations of the new strings in all 12 languages; shortcut table updated; CJK fonts rebuilt for the new text.
+- Tests: watertight donut (auto holes, brush, wand, HD export), wand tolerance / contiguous, project round trip and
+  old projects, back side + holes, undo; mask checks in the frozen-build self test and a mask-editor GUI smoke test.
+
+### Known limitations
+- The mask is stored at working resolution (up to 2048 px): HD exports upscale its edges smoothly.
+- The editor paints on the flat plate image, not in the 3D view; the brush has a hard edge (use *Smooth*).
+- Rim / bevel also apply around holes; pieces left floating inside a hole become separate parts.
+
 ## [1.2.0-beta.1] - 2026-11-27 (test pre-release, branch dev/back-side)
 
 Test build. Everything from 1.1.0 is kept; the front of the piece is unchanged.

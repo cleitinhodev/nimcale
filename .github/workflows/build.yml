@@ -72,6 +72,7 @@ jobs:
           path: |
             ci_shot.png
             ci_shot_back.png
+            ci_shot_mask.png
           if-no-files-found: ignore
 
       - name: Attach to GitHub release

@@ -24,6 +24,7 @@ class Shell:
         self.vp = viewport
         self.dlg = dialogs
         self.fullscreen = False
+        self.maskeditor = None
 
     # ================================================================== actions
     def do(self, act):
@@ -133,6 +134,10 @@ class Shell:
             p.rot90 = (p.rot90 + 1) % 4
         elif act == "rot_r":
             p.rot90 = (p.rot90 + 3) % 4
+        elif act == "mask_editor":
+            app.toggle_mask_editor()
+        elif act.startswith("mask_op:"):
+            app.mask_op(act[8:])
         elif act == "sculpt_clear":
             if app.sculptor.layer is not None:
                 app.commit_now()
@@ -314,6 +319,8 @@ class Shell:
         if imgui.begin_menu(tr("menu.tools")):
             if imgui.menu_item("%s  %s" % (fa.ICON_FA_PAINTBRUSH, tr("tab.sculpt")), "K", app.tool == "sculpt")[0]:
                 app.toggle_sculpt()
+            if imgui.menu_item("%s  %s" % (fa.ICON_FA_SCISSORS, tr("mk.title")), "M", app.show["mask"])[0]:
+                app.pending.append("mask_editor")
             imgui.separator()
             for k in ("coin", "medal", "plate", "outline", "tile"):
                 item(tr("preset." + k), "preset." + k)
@@ -406,6 +413,8 @@ class Shell:
         if b("tb_sculpt", fa.ICON_FA_PAINTBRUSH, tr("tab.sculpt") + " (K)", active=app.tool == "sculpt"):
             app.toggle_sculpt()
             imgui.same_line()
+        if b("tb_mask", fa.ICON_FA_SCISSORS, tr("mk.title") + " (M)", "mask_editor", active=app.show["mask"]):
+            imgui.same_line()
         sep()
         if b("tb_shot", fa.ICON_FA_CAMERA, tr("act.screenshot") + " (P)", "shot"):
             imgui.same_line()
@@ -487,6 +496,8 @@ class Shell:
             if pressed(K.y, True):
                 app.pending.append("redo")
             return
+        if self.maskeditor is not None and self.maskeditor.focused:
+            return              # the mask editor window has its own keys (B / E / W / X / O / F / [ ])
         if pressed(K.escape):
             if app.tool == "sculpt":
                 app.tool = "orbit"
@@ -517,6 +528,8 @@ class Shell:
             app.pending.append("shot")
         if pressed(K.k):
             app.toggle_sculpt()
+        if pressed(K.m):
+            app.pending.append("mask_editor")
         if pressed(K.h) or pressed(K._5):
             app.pending.append("flip_view")
         if pressed(K.space):

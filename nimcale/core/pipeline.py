@@ -5,7 +5,7 @@ from scipy import ndimage as ndi
 
 from nimcale.core.images import resize_field
 from nimcale.core.orient import Orient
-from nimcale.core import shapes, cutout
+from nimcale.core import shapes, cutout, maskedit
 
 
 def smoothstep(e0, e1, x):
@@ -52,6 +52,19 @@ class Result:
         self.zb = None               # back side (core/back.py): absolute z of the back surface, or None = flat
         self.holes = None            # > 0 outside the through holes, or None
         self.back_info = {}
+        self.front_holes = None      # interior holes of the precise cutout (mask editor / automatic holes)
+        self.edge = sdf              # outline field with the interior holes (bevel / rim / back pockets)
+        self.n_holes = 0
+
+    def cut_field(self):
+        """> 0 where the piece has material (outline minus every through hole), cached."""
+        if self.holes is None:
+            return self.sdf
+        f = getattr(self, "_cut", None)
+        if f is None or getattr(self, "_cut_key", None) != (id(self.sdf), id(self.holes)):
+            f = np.minimum(self.sdf, self.holes)
+            self._cut, self._cut_key = f, (id(self.sdf), id(self.holes))
+        return f
 
     @property
     def shape(self):
@@ -64,7 +77,7 @@ class Pipeline:
     SRC_KEYS = ("level_lo", "level_hi", "gamma", "brightness", "contrast", "invert", "threshold",
                 "blur", "detail", "detail_radius", "noise_amp", "noise_scale", "noise_seed",
                 "outline_src", "bg_mode", "bg_r", "bg_g", "bg_b", "mask_smooth", "mask_grow", "fill_holes",
-                "min_island", "keep_largest")
+                "min_island", "keep_largest", "cut_holes", "hole_min")
     TEX_KEYS = ("fit", "sx", "sy", "ox", "oy", "rot")    # only when the outline comes from the texture
     ORIENT_KEYS = ("crop_l", "crop_r", "crop_t", "crop_b", "rot90", "flip_x", "flip_y")
     SHAPE_KEYS = ("cutout", "shape", "shape_cx", "shape_cy", "shape_rx", "shape_ry", "shape_round", "shape_rot",
@@ -74,6 +87,7 @@ class Pipeline:
     def __init__(self):
         self.cache = {}
         self.last_info = {}
+        self.last_holes = None
 
     def clear(self):
         self.cache.clear()
@@ -87,8 +101,12 @@ class Pipeline:
         """raw: image-convention array at the target resolution. px_scale = pixels per original pixel."""
         g = adjust_levels(raw, p)
         mask, info = None, {}
-        if need_mask or p.invert:
-            mask, info = cutout.object_mask(g, p, px_scale, alpha, tex, src_wh)
+        self.last_holes = None
+        if need_mask or p.invert or p.cut_holes:
+            if p.cut_holes:
+                mask, self.last_holes, info = cutout.object_mask(g, p, px_scale, alpha, tex, src_wh, want_holes=True)
+            else:
+                mask, info = cutout.object_mask(g, p, px_scale, alpha, tex, src_wh)
             if not mask.any():                 # nothing detected: keep the whole plate instead of nothing
                 mask = np.ones_like(mask)
         self.last_info = info
@@ -106,18 +124,45 @@ class Pipeline:
 
     # ------------------------------------------------------------------ plate space
     @staticmethod
-    def plate_stage(g, mask, p, o, px_scale=1.0):
-        hp = o.apply(g)
-        h, w = hp.shape
-        mask_p = o.apply(mask) if mask is not None else None
+    def outline_stage(shape_p, mask_p, p, o, px_scale, holes=None, edits=None):
+        """(outline sdf, edge field, interior hole field or None, number of holes) in plate space.
+
+        holes: automatic interior holes (source space bool) or None; edits: mask editor layer (source space,
+        any resolution) or None. Without both this is exactly the classic outline."""
+        h, w = shape_p
+        soft = 0.8 + max(0.0, p.mask_feather) * px_scale
         if p.cutout and p.shape == "auto":
-            sdf = shapes.mask_sdf(mask_p if mask_p is not None else np.ones_like(hp, bool), o.size,
-                                  soft=0.8 + max(0.0, p.mask_feather) * px_scale)
+            sdf = shapes.mask_sdf(mask_p if mask_p is not None else np.ones((h, w), bool), o.size, soft=soft)
         else:
             X, Y = shapes.plate_coords(h, w, o.size)
             sdf = shapes.shape_sdf(p, X, Y, o.size)
-        hp = Pipeline.edge_stage(hp, sdf, p)
-        return hp, sdf, mask_p
+        holes_p = o.apply(holes) if holes is not None and holes.any() else None
+        keep_p = remove_p = None
+        if maskedit.has_edits(edits):
+            k, r = maskedit.planes(edits, (o.src_h, o.src_w))
+            keep_p, remove_p = o.apply(k), o.apply(r)
+        if holes_p is None and keep_p is None:
+            return sdf, sdf, None, 0
+        F = maskedit.combine(sdf, o.size, soft, keep_p, remove_p, holes_p)
+        if not (F > 0).any():                  # everything removed: ignore the edits instead of an empty piece
+            return sdf, sdf, None, 0
+        outline, hole_f, n = maskedit.split(F, o.size)
+        return outline, F, hole_f, n
+
+    @staticmethod
+    def plate_stage(g, mask, p, o, px_scale=1.0, holes=None, edits=None):
+        hp = o.apply(g)
+        mask_p = o.apply(mask) if mask is not None else None
+        sdf, edge, hole_f, n = Pipeline.outline_stage(hp.shape, mask_p, p, o, px_scale, holes, edits)
+        hp = Pipeline.edge_stage(hp, edge, p)
+        return hp, sdf, mask_p, (edge, hole_f, n)
+
+    @staticmethod
+    def _front_result(hf, sdf, o, mask_p, info, extra):
+        r = Result(hf, sdf, o, mask_p, info)
+        edge, hole_f, n = extra
+        r.edge, r.front_holes, r.holes, r.n_holes = edge, hole_f, hole_f, n
+        return r
 
     @staticmethod
     def edge_stage(hp, sdf, p):
@@ -140,12 +185,17 @@ class Pipeline:
         from nimcale.core import back
         br = back.compute(res, p, back_hm if back.uses_back_image(p) else None)
         r = Result(res.hf, br.sdf, res.orient, res.mask_plate, res.info)
-        r.zb, r.holes, r.back_info = br.zb, br.holes, br.info
+        r.zb, r.back_info = br.zb, br.info
+        fh = res.front_holes
+        r.holes = br.holes if fh is None else (fh if br.holes is None else np.minimum(fh, br.holes))
+        r.front_holes, r.n_holes = fh, res.n_holes
+        r.edge = br.sdf if fh is None else np.minimum(br.sdf, fh)
         r.front_sdf = res.sdf
         return r
 
-    def compute(self, hm, p, sculpt=None, sculpt_rev=0, tex=None, back=True, back_hm=None):
-        res = self._compute_front(hm, p, sculpt, sculpt_rev, tex)
+    def compute(self, hm, p, sculpt=None, sculpt_rev=0, tex=None, back=True, back_hm=None, mask=None, mask_rev=0):
+        """mask / mask_rev: mask editor layer (precise cutout) and its revision (cache key)."""
+        res = self._compute_front(hm, p, sculpt, sculpt_rev, tex, mask, mask_rev)
         from nimcale.core import back as backmod
         if not back or not backmod.is_active(p):
             return res
@@ -156,8 +206,9 @@ class Pipeline:
             c["kB"] = kB
         return c["resB"]
 
-    def _compute_front(self, hm, p, sculpt=None, sculpt_rev=0, tex=None):
+    def _compute_front(self, hm, p, sculpt=None, sculpt_rev=0, tex=None, mask=None, mask_rev=0):
         need_mask = p.cutout and p.shape == "auto"
+        edits = mask if maskedit.has_edits(mask) else None
         use_tex = self.uses_texture(p, tex)
         kA = (id(hm), self._k(p, self.SRC_KEYS), need_mask,
               (id(tex), self._k(p, self.TEX_KEYS), self._k(p, self.ORIENT_KEYS)) if use_tex else None)
@@ -167,6 +218,7 @@ class Pipeline:
             h0, w0 = hm.work.shape
             c["gA"], c["mask"] = self.source_stage(hm.work, p, px, need_mask, getattr(hm, "alpha", None),
                                                    tex if use_tex else None, (w0, h0))
+            c["holes"] = self.last_holes
             c["info"] = dict(self.last_info)
             c["kA"] = kA
             c.pop("kS", None)
@@ -175,25 +227,19 @@ class Pipeline:
             c["gS"] = c["gA"] + sculpt if sculpt is not None else c["gA"]
             c["kS"] = kS
             c.pop("kP", None)
-        kP = (kS, self._k(p, self.ORIENT_KEYS), self._k(p, self.SHAPE_KEYS), self._k(p, self.EDGE_KEYS))
+        kM = (id(edits), mask_rev) if edits is not None else None
+        kP = (kS, self._k(p, self.ORIENT_KEYS), self._k(p, self.SHAPE_KEYS), self._k(p, self.EDGE_KEYS), kM)
         if c.get("kP") != kP:
             h, w = c["gS"].shape
             o = Orient(p, w, h)
-            kO = (kA, self._k(p, self.ORIENT_KEYS), self._k(p, self.SHAPE_KEYS))
+            kO = (kA, self._k(p, self.ORIENT_KEYS), self._k(p, self.SHAPE_KEYS), kM)
+            hp = o.apply(c["gS"])
             if c.get("kO") != kO:
-                hp = o.apply(c["gS"])
                 mask_p = o.apply(c["mask"]) if c["mask"] is not None else None
-                if p.cutout and p.shape == "auto":
-                    sdf = shapes.mask_sdf(mask_p if mask_p is not None else np.ones_like(hp, bool), o.size,
-                                          soft=0.8 + max(0.0, p.mask_feather) * px)
-                else:
-                    X, Y = shapes.plate_coords(hp.shape[0], hp.shape[1], o.size)
-                    sdf = shapes.shape_sdf(p, X, Y, o.size)
-                c["sdf"], c["mask_p"], c["kO"] = sdf, mask_p, kO
-            else:
-                hp = o.apply(c["gS"])
-            hf = self.edge_stage(hp, c["sdf"], p)
-            c["res"] = Result(hf, c["sdf"], o, c["mask_p"], c.get("info"))
+                sdf, edge, hole_f, n = self.outline_stage(hp.shape, mask_p, p, o, px, c.get("holes"), edits)
+                c["sdf"], c["mask_p"], c["kO"], c["extra"] = sdf, mask_p, kO, (edge, hole_f, n)
+            hf = self.edge_stage(hp, c["extra"][0], p)
+            c["res"] = self._front_result(hf, c["sdf"], o, c["mask_p"], c.get("info"), c["extra"])
             c["kP"] = kP
             c["rev"] = c.get("rev", 0) + 1
         return c["res"]
@@ -212,14 +258,15 @@ class Pipeline:
         f = float(longest_nodes) / float(max(ph, pw))
         return max(8, int(round(w0 * f))), max(8, int(round(h0 * f))), f
 
-    def compute_hd(self, hm, p, longest_nodes, sculpt=None, method="bicubic", tex=None, back=True, back_hm=None):
-        res = self._compute_hd_front(hm, p, longest_nodes, sculpt, method, tex)
+    def compute_hd(self, hm, p, longest_nodes, sculpt=None, method="bicubic", tex=None, back=True, back_hm=None,
+                   mask=None):
+        res = self._compute_hd_front(hm, p, longest_nodes, sculpt, method, tex, mask)
         from nimcale.core import back as backmod
         if back and backmod.is_active(p):
             res = self.with_back(res, p, back_hm)
         return res
 
-    def _compute_hd_front(self, hm, p, longest_nodes, sculpt=None, method="bicubic", tex=None):
+    def _compute_hd_front(self, hm, p, longest_nodes, sculpt=None, method="bicubic", tex=None, mask=None):
         w, h, f = self.hd_source_dims(hm, p, longest_nodes)
         fh, fw = hm.full.shape
         if abs(f - 1.0) < 1e-6:
@@ -235,14 +282,15 @@ class Pipeline:
         if alpha is not None:
             alpha = np.clip(resize_field(alpha, (w, h), "bilinear"), 0.0, 1.0)
         h0, w0 = hm.work.shape
-        g, mask = self.source_stage(raw, p, px, need_mask, alpha, tex if self.uses_texture(p, tex) else None,
-                                    (w0, h0))
+        g, mask_src = self.source_stage(raw, p, px, need_mask, alpha, tex if self.uses_texture(p, tex) else None,
+                                        (w0, h0))
         info = dict(self.last_info)
+        holes = self.last_holes
         if sculpt is not None:
             g = g + (sculpt if sculpt.shape == g.shape else resize_field(sculpt, (w, h), method))
         o = Orient(p, w, h)
-        hp, sdf, mask_p = self.plate_stage(g, mask, p, o, px)
-        return Result(hp, sdf, o, mask_p, info)
+        hp, sdf, mask_p, extra = self.plate_stage(g, mask_src, p, o, px, holes, mask)
+        return self._front_result(hp, sdf, o, mask_p, info, extra)
 
 
 def object_mask_plate(hm, p, tex=None):

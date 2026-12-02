@@ -85,7 +85,7 @@ class ExportJob:
             return self._run_surface()
         self._set(0.01, "heightmap")
         if o.hd:
-            res = Pipeline().compute_hd(hm, p, o.hd_nodes, d.get("sculpt"), o.interp, tex=d.get("tex"),
+            res = Pipeline().compute_hd(hm, p, o.hd_nodes, d.get("sculpt"), o.interp, tex=d.get("tex"), mask=d.get("mask"),
                                         back_hm=d.get("back_hm"))
             cells = None
         else:
@@ -137,7 +137,7 @@ class ExportJob:
         p = d["params"]
         self._set(0.01, "heightmap")
         if o.hd:
-            res = Pipeline().compute_hd(d["hm"], p, o.hd_nodes, d.get("sculpt"), o.interp, tex=d.get("tex"),
+            res = Pipeline().compute_hd(d["hm"], p, o.hd_nodes, d.get("sculpt"), o.interp, tex=d.get("tex"), mask=d.get("mask"),
                                         back=False)
             self._set(0.12, "mesh")
             sr = srf.build_hd(d["surface"], p, res, o.hd_nodes)
@@ -187,7 +187,7 @@ class ExportJob:
         p = d["params"]
         self._set(0.05, "heightmap")
         if o.hd:
-            res = Pipeline().compute_hd(d["hm"], p, o.hd_nodes, d.get("sculpt"), o.interp, tex=d.get("tex"),
+            res = Pipeline().compute_hd(d["hm"], p, o.hd_nodes, d.get("sculpt"), o.interp, tex=d.get("tex"), mask=d.get("mask"),
                                         back=False)
         else:
             res = d["preview_result"]

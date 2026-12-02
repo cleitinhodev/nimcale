@@ -84,8 +84,14 @@ run "back side" cfg_back "call flip_view -> True" "shot:" -- \
     --do "call:flip_view" --shot "$SHOTS/ci_shot_linux_back.png"
 check_png "$SHOTS/ci_shot_linux_back.png"
 
+# 4c) precise cutout: mask editor open, a brush stroke removes a hole through the coin
+run "mask editor" cfg_mask "call mask_paint_line -> True" "shot:" -- \
+    "$EXE" --frames 40 --size 1440x900 --open mask --do "call:mask_paint_line|0.45|0.5|0.55|0.5|0.03|remove" \
+    --shot "$SHOTS/ci_shot_linux_mask.png"
+check_png "$SHOTS/ci_shot_linux_mask.png"
+
 # 5) non-GUI self test (plate mesh + every surface import format + watertight export)
-run "selftest" cfg_self "'watertight': True" "selftest back: mode=mirror:True" "chamfer=0.5:True" "selftest surface: obj:" "dae:" "watertight=True" -- "$EXE" --selftest
+run "selftest" cfg_self "'watertight': True" "selftest back: mode=mirror:True" "chamfer=0.5:True" "selftest mask: flat:holes=2:True" "selftest surface: obj:" "dae:" "watertight=True" -- "$EXE" --selftest
 
 # 6) the AppImage starts too (extract-and-run: no FUSE on CI runners)
 if [ -n "$APPIMAGE" ]; then

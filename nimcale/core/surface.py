@@ -641,6 +641,13 @@ def displace(geo, p, hf, sdf, relief_mm):
     return SurfaceResult(geo, P, VN2, uv_v, w_v, h_v, uv_c, w_c, h_c, tile)
 
 
+def _cut(res, p):
+    """Cutout field used on the surface: the outline minus the interior holes of the precise cutout."""
+    if getattr(res, "holes", None) is not None and hasattr(res, "cut_field"):
+        return res.cut_field()
+    return res.sdf if p.cutout else None
+
+
 class SurfaceBuilder:
     """Cached builder used by the preview (geometry is only rebuilt when the model / detail change)."""
     GEO_KEYS = ("srf_up", "srf_rx", "srf_ry", "srf_rz", "srf_size", "srf_proj", "srf_axis", "srf_detail")
@@ -662,9 +669,10 @@ class SurfaceBuilder:
             self.geo_key = gk
             self.res_key = None
         relief = p.depth * p.size_mm
-        rk = (gk, tuple(getattr(p, f) for f in PLACE_KEYS), id(res.hf), id(res.sdf), relief, p.cutout)
+        rk = (gk, tuple(getattr(p, f) for f in PLACE_KEYS), id(res.hf), id(res.sdf), id(getattr(res, "holes", None)),
+              relief, p.cutout)
         if rk != self.res_key or self.res is None:
-            self.res = displace(self.geo, p, res.hf, res.sdf if p.cutout else None, relief)
+            self.res = displace(self.geo, p, res.hf, _cut(res, p), relief)
             self.res_key = rk
         return self.res
 
@@ -676,7 +684,7 @@ PLACE_KEYS = ("srf_ou", "srf_ov", "srf_scale", "srf_sx", "srf_sy", "srf_lock", "
 def build_hd(model, p, res_hd, nodes, max_faces=4_000_000):
     sw, sh = res_hd.size
     geo = SurfaceGeometry(model, p, int(nodes), max_faces, sh / float(sw))
-    return displace(geo, p, res_hd.hf, res_hd.sdf if p.cutout else None, p.depth * p.size_mm)
+    return displace(geo, p, res_hd.hf, _cut(res_hd, p), p.depth * p.size_mm)
 
 
 # ---------------------------------------------------------------------------- export helpers

@@ -27,6 +27,28 @@
 
 ![Nimcale](docs/screenshots/main.png)
 
+## 🧪 Versão de teste 1.3.0-beta.1: recorte preciso (furos)
+
+> ⚠️ **Versão de teste (pré-lançamento)**, publicada a partir do branch
+> [`dev/cutout-mask`](https://github.com/cleitinhodev/nimcale/tree/dev/cutout-mask). Pode ter erros; para trabalhos
+> importantes continue usando a [versão estável](https://github.com/cleitinhodev/nimcale/releases/latest).
+> Download: [v1.3.0-beta.1](https://github.com/cleitinhodev/nimcale/releases/tag/v1.3.0-beta.1).
+
+O recorte do objeto agora também pode ter **espaços internos** (um anel, uma rosquinha, letras como O e A):
+- **Detectar furos internos automaticamente** (aba Forma › *Recorte preciso*), com tamanho mínimo do furo.
+- **Editor de máscara** (tecla **M**, ícone de tesoura): **pincel** para manter, **borracha** para remover e
+  pincel para voltar ao automático, com tamanho ajustável; **varinha mágica** por cor (textura ou relevo) com
+  tolerância, contígua ou global; prévia em vermelho do que sai (liga/desliga e opacidade), zoom e arrasto.
+- Operações: **preencher furos**, inverter, expandir, encolher, suavizar, remover pontinhos e limpar.
+- Os furos **atravessam a peça** e o modelo continua **fechado (watertight)** na prévia 3D e em todas as
+  exportações (inclusive HD), junto com a aba Verso (paredes em volta dos furos no oco / grade, aviso quando um
+  encaixe cai num furo). Tudo pode ser desfeito (Ctrl+Z) e a máscara é salva no projeto `.nimcale`.
+- Sem editar a máscara, o resultado é igual ao de antes.
+
+| Varinha mágica no editor | Rosquinha com furo (3D) |
+|---|---|
+| ![Editor de máscara](docs/screenshots/mask_wand.png) | ![Rosquinha](docs/screenshots/mask_donut_3d.png) |
+
 ## ✨ Recursos
 
 - **Relevo a partir de imagens** — textura colorida + mapa de altura (branco = alto, preto = baixo).
@@ -279,6 +301,18 @@ Se o Nimcale foi útil, considere [apoiar o projeto](https://www.bugzinho.com/do
 <a id="english"></a>
 
 ## 🇺🇸 English
+
+### 🧪 Test build 1.3.0-beta.1: precise cutout (holes)
+
+> **Pre-release** from branch `dev/cutout-mask`; for important work keep using the
+> [stable version](https://github.com/cleitinhodev/nimcale/releases/latest).
+
+The object cutout can now have interior holes (rings, donuts, letters): automatic hole detection and a mask editor
+(**M**) with keep / remove / restore brushes, a colour magic wand (tolerance, contiguous or global), a red overlay,
+zoom / pan and fill holes / invert / grow / shrink / smooth / despeckle / clear. Holes go through the piece and the
+model stays watertight in the 3D preview and every export (HD included), also with the Back tab. Undoable, saved in
+projects; with no mask edits the result is unchanged.
+
 
 **Nimcale** turns an image and a height map into a printable 3D relief — coins, medals, plates, tiles and
 cut-out shapes — and exports **watertight high-definition meshes**.

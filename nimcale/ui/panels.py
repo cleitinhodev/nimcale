@@ -197,6 +197,8 @@ class Panels:
             if p.cutout:
                 self.outline_controls()
             p.smooth_edge = W.checkbox("smooth", tr("p.smooth_edge"), p.smooth_edge, tip=tr("tip.smooth_edge"))
+        if header(tr("mk.section"), fa.ICON_FA_SCISSORS):
+            self.mask_controls()
         if header(tr("sec.edge"), fa.ICON_FA_RING):
             before = (p.rim_width, p.rim_height, p.bevel)
             p.rim_width = W.slider("rim_w", tr("p.rim_width"), p.rim_width, 0.0, 0.15, 0.0, "%.2f mm", scale=mm,
@@ -291,6 +293,39 @@ class Panels:
             p.min_island = W.slider("misland", tr("p.min_island"), p.min_island, 0.0, 5.0, D.min_island, "%.2f %%",
                                     log=False, tip=tr("tip.min_island"))
 
+    def mask_controls(self):
+        """Precise cutout: interior holes + the mask editor (brush / eraser / magic wand)."""
+        app, p = self.app, self.app.params
+        mt = app.masker
+        imgui.push_text_wrap_pos(0)
+        W.label(tr("mk.intro"))
+        imgui.push_style_color(imgui.Col_.button, theme.v4((0.62, 0.22, 0.72), 1.0))
+        if W.wide_button("%s  %s" % (fa.ICON_FA_SCISSORS, tr("mk.close") if app.show["mask"] else tr("mk.open")),
+                         "mk_open", tip=tr("mk.tip_open"), height=30):
+            app.pending.append("mask_editor")
+        imgui.pop_style_color()
+        p.cut_holes = W.checkbox("mk_auto_p", tr("mk.auto_holes"), p.cut_holes, tip=tr("mk.tip_auto_holes"))
+        if p.cut_holes:
+            p.hole_min = W.slider("mk_hmin", tr("mk.hole_min"), p.hole_min, 0.0, 5.0, D.hole_min, "%.2f %%",
+                                  tip=tr("mk.tip_hole_min"))
+        res = app.front_result()
+        n = getattr(res, "n_holes", 0) if res is not None else 0
+        imgui.text_colored(theme.v4(theme.OK if n else theme.TEXT_DIM),
+                           "%s  %s" % (fa.ICON_FA_CIRCLE_NODES, tr("mk.holes_count", n=n)))
+        if mt.has_edits():
+            imgui.text_colored(theme.v4(theme.PINK), "%s  %s" % (fa.ICON_FA_PEN, tr("mk.edits_on")))
+        avail = imgui.get_content_region_avail().x
+        ops = (("fill_holes", fa.ICON_FA_FILL_DRIP), ("invert", fa.ICON_FA_CIRCLE_HALF_STROKE),
+               ("despeckle", fa.ICON_FA_BROOM), ("clear", fa.ICON_FA_TRASH_CAN))
+        bw = (avail - 4 * (len(ops) - 1)) / float(len(ops))
+        for i, (op, icon) in enumerate(ops):
+            if i:
+                imgui.same_line(0, 4)
+            if imgui.button("%s##mkp_%s" % (icon, op), imgui.ImVec2(bw, 28)):
+                app.pending.append("mask_op:" + op)
+            W.tooltip(tr("mk." + op) + "\n" + tr("mk.tip_" + op))
+        imgui.pop_text_wrap_pos()
+
     def pick_border_color(self):
         app, p = self.app, self.app.params
         from nimcale.core.images import border_color
@@ -307,12 +342,12 @@ class Panels:
         res = app.result
         if res is None:
             return
-        key = (id(res.hf), id(res.sdf))
+        key = (id(res.hf), id(res.sdf), id(res.holes))
         t = app.ui_textures.get("cut_prev")
         if t is None or getattr(self, "_prev_key", None) != key:
             if t is not None:
                 t.release()
-            img = outline_preview_image(res.hf, res.sdf)
+            img = outline_preview_image(res.hf, res.cut_field() if hasattr(res, "cut_field") else res.sdf)
             t = app.ctx.texture(img.size, 4, img.tobytes())
             t.filter = (moderngl.LINEAR, moderngl.LINEAR)
             app.ui_textures["cut_prev"] = t
@@ -738,6 +773,10 @@ class Panels:
                     app.pending.append("back_fit_thick")
             if p.bk_mode in ("hollow", "ribs"):
                 W.label(tr("bk.print_tip"))
+            if inf.get("in_hole"):
+                imgui.text_colored(theme.v4(theme.WARN), "%s  %s" % (fa.ICON_FA_TRIANGLE_EXCLAMATION, tr("bk.in_hole")))
+                if W.wide_button("%s  %s" % (fa.ICON_FA_CROSSHAIRS, tr("bk.auto_place")), "bk_place2"):
+                    app.pending.append("back_defaults")
         imgui.pop_text_wrap_pos()
 
     def back_cards(self):

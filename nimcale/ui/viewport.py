@@ -40,7 +40,8 @@ def pick_plate(app, cam, mx, my):
     if inside.any():
         hz[inside] = meshmod.sample_nodes(res.hf, u[inside], v[inside]) * p.depth
         sd = np.full(n, -1.0)
-        sd[inside] = meshmod.sample_nodes(res.sdf, u[inside], v[inside])
+        sd[inside] = meshmod.sample_nodes(res.cut_field() if hasattr(res, "cut_field") else res.sdf,
+                                          u[inside], v[inside])
         hz[sd <= 0] = -1e9
     below = P[:, 2] <= hz
     idx = np.flatnonzero(below)

@@ -89,6 +89,9 @@ class Runner:
         self.panels = Panels(self.app)
         self.dialogs = Dialogs(self.app)
         self.shell = Shell(self.app, self.vp, self.dialogs)
+        from nimcale.ui.maskeditor import MaskEditor
+        self.maskeditor = MaskEditor(self.app)
+        self.shell.maskeditor = self.maskeditor
         self.frame = 0
         self.shot_done = False
         self.drop_cb = None
@@ -162,7 +165,7 @@ class Runner:
                 import traceback
                 traceback.print_exc()
                 app.say(str(e), "error")
-        interacting = imgui.is_any_item_active() or self.vp.dragging is not None
+        interacting = imgui.is_any_item_active() or self.vp.dragging is not None or self.app.masker.stroking
         app.upload_texture()
         try:
             app.refresh(interacting=interacting)
@@ -175,6 +178,12 @@ class Runner:
         self.dialogs.settings_window()
         self.dialogs.about_window()
         self.dialogs.drop_window()
+        try:
+            self.maskeditor.window()
+        except Exception as e:
+            import traceback
+            traceback.print_exc()
+            app.say(str(e), "error")
         self.dialogs.poll_export()
         self.shell.shortcuts()
         try:
@@ -184,7 +193,7 @@ class Runner:
         app.track_changes(interacting)
         rp = hello_imgui.get_runner_params()
         busy = (app.view.turntable or (app.export_job is not None) or self.vp.dragging is not None
-                or app.tool == "sculpt")
+                or app.tool == "sculpt" or app.show.get("mask"))
         anim = (self.cfg.neon or self.cfg.anim_bg)
         rp.fps_idling.enable_idling = not busy
         rp.fps_idling.fps_idle = 30.0 if anim else 6.0
